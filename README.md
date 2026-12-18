@@ -8,6 +8,8 @@ SiteLedger is an offline-first Android app for managing construction-site labour
 - **Attendance:** view the month in a spreadsheet-style grid. Worker names stay fixed while the days scroll horizontally. Tap a cell to mark or edit a day as present, half-day, or absent, or clear an existing mark.
 - **Wages:** review each worker's attendance, advances, wage payments, and balance. The paid and pending totals open worker-by-worker breakdowns. Delete mistaken attendance or payments with confirmation.
 - **Accounts:** track dated amounts that site owners or suppliers owe you, or that you owe them; edit account details and remove mistaken entries.
+- **Search and share:** find workers by name or trade, and share a plain-text wage summary.
+- **Dark mode:** follows the phone's system theme.
 - **Phone transfer:** create a portable backup ZIP containing your ledger and attached proof photos, then restore it on another phone from the Accounts screen.
 - **Payment proof:** attach a photo from the camera or gallery to a payment or account entry.
 - **Offline storage:** records and photos are kept in the app's private storage on the device. There is no automatic cloud sync; use manual backups to move or protect your records.
@@ -24,7 +26,7 @@ SiteLedger is an offline-first Android app for managing construction-site labour
 Clone the repository and open it in Android Studio, or build from a terminal:
 
 ```shell
-git clone https://github.com/RAYYAN-HTML/construction_managment.git
+git clone https://github.com/oohhhyyaa1/construction_managment.git
 cd construction_managment
 ```
 

@@ -8,6 +8,8 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import android.content.Intent
 import androidx.compose.foundation.border
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -71,11 +73,16 @@ private fun moneyInput(value: Long) = BigDecimal.valueOf(value, 2).stripTrailing
 private fun displayDate(value: String) = runCatching {
     LocalDate.parse(value).format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.getDefault()))
 }.getOrDefault(value)
+private val thousandsGrouped = Regex("""^\d{1,3}(,\d{3})+(\.\d+)?$""")
+private fun normalizeMoneyText(text: String): String {
+    val t = text.trim().replace(" ", "").removePrefix("Rs.").removePrefix("Rs").trim()
+    return if (thousandsGrouped.matches(t)) t.replace(",", "") else t.replace(',', '.')
+}
 private fun parseMoney(text: String): Long? = runCatching {
-    BigDecimal(text.trim().replace(',', '.')).setScale(2, RoundingMode.HALF_UP).movePointRight(2).longValueExact().takeIf { it > 0 }
+    BigDecimal(normalizeMoneyText(text)).setScale(2, RoundingMode.HALF_UP).movePointRight(2).longValueExact().takeIf { it > 0 }
 }.getOrNull()
 private fun parseNonNegativeMoney(text: String): Long? = runCatching {
-    BigDecimal(text.trim().replace(',', '.')).setScale(2, RoundingMode.HALF_UP).movePointRight(2).longValueExact().takeIf { it >= 0 }
+    BigDecimal(normalizeMoneyText(text)).setScale(2, RoundingMode.HALF_UP).movePointRight(2).longValueExact().takeIf { it >= 0 }
 }.getOrNull()
 
 @Composable
@@ -190,9 +197,11 @@ private fun LabourScreen(repo: LedgerRepository) {
     var showAttendanceSheet by rememberSaveable { mutableStateOf(false) }
     var balanceFilter by rememberSaveable { mutableStateOf(WorkerBalanceFilter.ALL) }
     var showArchived by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
     val activeWorkers by repo.workers.collectAsStateWithLifecycle(emptyList())
     val allWorkers by repo.allWorkers.collectAsStateWithLifecycle(emptyList())
-    val workers = if (showArchived) allWorkers.filterNot { it.active } else activeWorkers
+    val workers = (if (showArchived) allWorkers.filterNot { it.active } else activeWorkers)
+        .filter { query.isBlank() || it.fullName.contains(query.trim(), ignoreCase = true) || it.trade.contains(query.trim(), ignoreCase = true) }
     val labourTotals by repo.labourTotals.collectAsStateWithLifecycle(LabourTotals(0L, 0L))
     val workerBalances by repo.workerBalances.collectAsStateWithLifecycle(emptyList())
     var addWorker by remember { mutableStateOf(false) }
@@ -235,7 +244,14 @@ private fun LabourScreen(repo: LedgerRepository) {
             selectedIndex = if (showArchived) 1 else 0,
             onSelected = { showArchived = it == 1 }
         )
-        if (workers.isEmpty()) {
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = query, onValueChange = { query = it }, singleLine = true,
+            label = { Text("Search workers") }, modifier = Modifier.fillMaxWidth()
+        )
+        if (query.isNotBlank() && workers.isEmpty()) {
+            Empty("No matches", "No worker matches \"${query.trim()}\".")
+        } else if (workers.isEmpty()) {
             Empty(if (showArchived) "No archived workers" else "No workers yet", if (showArchived) "Archived workers will appear here." else "Add a worker to start tracking wages and attendance.")
             if (!showArchived) OutlinedButton(onClick = { addWorker = true }, modifier = Modifier.fillMaxWidth()) {
                 Text("Add your first worker")
@@ -315,6 +331,7 @@ private fun AttendanceSheetScreen(repo: LedgerRepository, onBack: () -> Unit) {
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("${workers.size} labourers", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            TextButton(onClick = { monthText = YearMonth.now().toString() }, enabled = month != YearMonth.now(), contentPadding = PaddingValues(0.dp)) { Text("Jump to this month", style = MaterialTheme.typography.labelMedium) }
             Text("${records.size} days marked", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.height(8.dp))
@@ -341,10 +358,11 @@ private fun AttendanceSheetScreen(repo: LedgerRepository, onBack: () -> Unit) {
                                 val date = month.atDay(day).toString()
                                 val record = recordsByKey[worker.id to date]
                                 val status = record?.status
+                                val dark = isSystemInDarkTheme()
                                 val tint = when (status) {
-                                    AttendanceStatus.PRESENT -> Color(0xFFE3F7EA)
-                                    AttendanceStatus.HALF_DAY -> Color(0xFFFFF2D8)
-                                    AttendanceStatus.ABSENT -> Color(0xFFFDE8E7)
+                                    AttendanceStatus.PRESENT -> if (dark) Color(0xFF16361F) else Color(0xFFE3F7EA)
+                                    AttendanceStatus.HALF_DAY -> if (dark) Color(0xFF3A2E12) else Color(0xFFFFF2D8)
+                                    AttendanceStatus.ABSENT -> if (dark) Color(0xFF3B1A19) else Color(0xFFFDE8E7)
                                     null -> MaterialTheme.colorScheme.surface
                                 }
                                 Box(Modifier.width(dayWidth).height(48.dp).border(1.dp, MaterialTheme.colorScheme.outline).background(tint).clickable { selectedCell = AttendanceCell(worker.id, worker.fullName, date, record) }, contentAlignment = Alignment.Center) {
@@ -429,7 +447,25 @@ private fun WorkerBalancesScreen(repo: LedgerRepository, initialFilter: WorkerBa
             .thenBy { !it.active }
             .thenBy { it.name }
     )
+    val shareContext = LocalContext.current
     Page("Worker balances", onBack = onBack) {
+        if (balances.isNotEmpty()) OutlinedButton(
+            onClick = {
+                val report = buildString {
+                    appendLine("SiteLedger wage summary - ${LocalDate.now()}")
+                    appendLine("Wages due: ${money(owedToWorkers)}   Paid ahead: ${money(advancesAhead)}")
+                    appendLine()
+                    balances.sortedBy { it.name }.forEach { b ->
+                        val state = when { b.balanceMinor > 0 -> "due ${money(b.balanceMinor)}"; b.balanceMinor < 0 -> "ahead ${money(-b.balanceMinor)}"; else -> "settled" }
+                        appendLine("${b.name}: earned ${money(b.totalEarnedMinor)}, paid ${money(b.totalPaidMinor)}, $state")
+                    }
+                }
+                val send = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, report) }
+                shareContext.startActivity(Intent.createChooser(send, "Share wage summary"))
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) { Text("Share wage summary") }
+        Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             LedgerSummaryCard(
                 modifier = Modifier.weight(1f),
@@ -511,26 +547,47 @@ private fun WorkerProfile(repo: LedgerRepository, workerId: String, onBack: () -
     Page("Worker account", onBack = onBack) {
         if (worker == null) Text("Worker not found.") else {
             val current = worker!!
-            Text(current.fullName, style = MaterialTheme.typography.headlineSmall)
-            Text("Full day: ${money(current.dailyWageMinor)} • Half-day: ${money(current.halfDayWageMinor)}${current.phone?.let { " • $it" } ?: ""}")
-            Text(
-                if (balance > 0) "Wages due: ${money(balance)}" else if (balance < 0) "Advance paid ahead: ${money(-balance)}" else "Settled",
-                color = when { balance > 0 -> pendingColor; balance < 0 -> paidColor; else -> MaterialTheme.colorScheme.onSurface },
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
+            val accent = when { balance > 0 -> pendingColor; balance < 0 -> paidColor; else -> MaterialTheme.colorScheme.onSurfaceVariant }
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(current.fullName, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Full day ${money(current.dailyWageMinor)} · Half-day ${money(current.halfDayWageMinor)}${current.phone?.let { " · $it" } ?: ""}",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(if (balance > 0) "Wages due" else if (balance < 0) "Paid ahead" else "Settled", style = MaterialTheme.typography.labelMedium, color = accent)
+                    Text(money(kotlin.math.abs(balance)), fontSize = 28.sp, fontWeight = FontWeight.Bold, color = accent)
+                    Text(
+                        "Earned ${money(attendance.sumOf { it.earnedMinor })} · Paid ${money(entries.sumOf { it.amountMinor })}",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { entryType = WorkerEntryType.ADVANCE }, modifier = Modifier.weight(1f)) { Text("Advance") }
                 OutlinedButton(onClick = { entryType = WorkerEntryType.WAGE_PAYMENT }, modifier = Modifier.weight(1f)) { Text("Pay wage") }
             }
             TextButton(onClick = { editWorker = true }) { Text("Edit worker details or daily wage") }
-            Text("Ledger", style = MaterialTheme.typography.titleMedium)
+            Text("Ledger (newest first)", style = MaterialTheme.typography.titleMedium)
             deleteError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            val timeline = (attendance.map { it.workDate to it.id } + entries.map { it.entryDate to it.id }).sortedByDescending { it.first }.map { it.second }
+            val attendanceById = attendance.associateBy { it.id }
+            val entriesById = entries.associateBy { it.id }
+            if (timeline.isEmpty()) Empty("Nothing recorded yet", "Mark attendance or record an advance to build this ledger.")
             LazyColumn(Modifier.weight(1f)) {
-                items(attendance, key = { it.id }) { record ->
-                    ListItem(
+                items(timeline, key = { it }) { rowId ->
+                    val record = attendanceById[rowId]
+                    val entry = entriesById[rowId]
+                    if (record != null) ListItem(
                         headlineContent = { Text("${record.status.label()} • earned ${money(record.earnedMinor)}") },
-                        supportingContent = { Text(record.workDate) },
+                        supportingContent = { Text(displayDate(record.workDate)) },
                         trailingContent = {
                             Row {
                                 IconButton(onClick = { attendanceEditError = null; attendanceToEdit = record }) {
@@ -541,13 +598,9 @@ private fun WorkerProfile(repo: LedgerRepository, workerId: String, onBack: () -
                                 }
                             }
                         }
-                    )
-                    HorizontalDivider()
-                }
-                items(entries, key = { it.id }) { entry ->
-                    ListItem(
+                    ) else if (entry != null) ListItem(
                         headlineContent = { Text("${if (entry.entryType == WorkerEntryType.ADVANCE) "Advance paid" else "Wage payment"} • ${money(entry.amountMinor)}") },
-                        supportingContent = { Text("${entry.entryDate}${entry.note.takeIf { it.isNotBlank() }?.let { " • $it" } ?: ""}") },
+                        supportingContent = { Text("${displayDate(entry.entryDate)}${entry.note.takeIf { it.isNotBlank() }?.let { " • $it" } ?: ""}") },
                         trailingContent = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (entry.photoPath != null) TextButton(onClick = { photoToView = entry.photoPath }) { Text("Photo") }
@@ -671,7 +724,7 @@ private fun WorkerEntryForm(repo: LedgerRepository, workerId: String, type: Work
             if (parsed == null) error = "Enter an amount greater than zero." else if (!isSaving) scope.launch {
                 isSaving = true
                 runCatching { repo.addWorkerEntry(workerId, type, parsed, date, note, photo) }
-                    .onSuccess { onClose() }.onFailure { error = it.message }
+                    .onSuccess { onClose() }.onFailure { error = it.message ?: "Could not save. Please try again." }
                 isSaving = false
             }
         }
@@ -848,7 +901,7 @@ private fun CounterpartyForm(repo: LedgerRepository, account: CounterpartyEntity
                 runCatching {
                     if (account == null) repo.addCounterparty(name, type, phone)
                     else repo.updateCounterparty(account.id, name, type, phone)
-                }.onSuccess { onClose() }.onFailure { error = it.message }
+                }.onSuccess { onClose() }.onFailure { error = it.message ?: "Could not save. Please try again." }
                 isSaving = false
             }
         }
@@ -883,7 +936,7 @@ private fun CounterpartyEntryForm(repo: LedgerRepository, id: String, onClose: (
             if (parsed == null) error = "Enter an amount greater than zero." else if (!isSaving) scope.launch {
                 isSaving = true
                 runCatching { repo.addCounterpartyEntry(id, direction, parsed, date, note, photo) }
-                    .onSuccess { onClose() }.onFailure { error = it.message }
+                    .onSuccess { onClose() }.onFailure { error = it.message ?: "Could not save. Please try again." }
                 isSaving = false
             }
         }
@@ -917,7 +970,7 @@ private fun WorkerForm(repo: LedgerRepository, worker: WorkerEntity?, onClose: (
                 isSaving = true
                 runCatching {
                     if (worker == null) repo.addWorker(name, parsed, parsedHalfDay, phone, trade) else repo.updateWorker(worker.id, name, parsed, parsedHalfDay, phone, trade)
-                }.onSuccess { onClose() }.onFailure { error = it.message }
+                }.onSuccess { onClose() }.onFailure { error = it.message ?: "Could not save. Please try again." }
                 isSaving = false
             }
         }

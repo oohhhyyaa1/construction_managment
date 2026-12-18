@@ -31,4 +31,21 @@ class LedgerCalculationTest {
         assertEquals(75_000L, LedgerBalances.counterpartyBalance(listOf(AccountDirection.THEY_OWE_US to 100_000L, AccountDirection.WE_OWE_THEM to 25_000L)))
         assertEquals(-25_000L, LedgerBalances.counterpartyBalance(listOf(AccountDirection.THEY_OWE_US to 25_000L, AccountDirection.WE_OWE_THEM to 50_000L)))
     }
+
+    @Test(expected = IllegalArgumentException::class) fun `negative daily wage is rejected`() {
+        WageCalculator.earnedMinor(AttendanceStatus.PRESENT, -1L)
+    }
+
+    @Test(expected = IllegalArgumentException::class) fun `negative ledger amount is rejected`() {
+        LedgerBalances.counterpartyBalance(listOf(AccountDirection.THEY_OWE_US to -5L))
+    }
+
+    @Test fun `empty ledgers have zero balance`() {
+        assertEquals(0L, LedgerBalances.workerBalance(emptyList(), emptyList()))
+        assertEquals(0L, LedgerBalances.counterpartyBalance(emptyList()))
+    }
+
+    @Test fun `zero half day wage earns nothing`() {
+        assertEquals(0L, WageCalculator.earnedMinor(AttendanceStatus.HALF_DAY, 250_000L, 0L))
+    }
 }
